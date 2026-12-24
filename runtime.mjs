@@ -127,17 +127,31 @@ export function sourceReady(dataDir) {
 }
 
 /** 上游最新 release tag（`upstreamRef` 给了具体 tag/分支就直接用它，不查 API）。 */
-export async function latestTag({ repo = DEFAULT_REPO, ref = "latest", fetchImpl = fetch } = {}) {
+export async function latestTag({ repo = DEFAULT_REPO, ref = "latest", fetchImpl = fetch, tries = 3 } = {}) {
   if (ref && ref !== "latest") return ref;
-  const res = await fetchImpl(`https://api.github.com/repos/${repo}/releases/latest`, {
-    headers: { accept: "application/vnd.github+json", "user-agent": "magpie-ofm-bridge" },
-    signal: AbortSignal.timeout(15_000),
-  });
-  if (!res.ok) throw new Error(`查上游 release 失败 HTTP ${res.status}`);
-  const json = await res.json();
-  const tag = str(json?.tag_name);
-  if (!tag) throw new Error("上游 release 没有 tag_name");
-  return tag;
+  let last = "";
+  for (let i = 0; i < tries; i++) {
+    try {
+      const res = await fetchImpl(`https://api.github.com/repos/${repo}/releases/latest`, {
+        headers: { accept: "application/vnd.github+json", "user-agent": "magpie-ofm-bridge" },
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!res.ok) {
+        last = `HTTP ${res.status}`;
+        if (res.status < 500 && res.status !== 429) break;
+      } else {
+        const json = await res.json();
+        const tag = str(json?.tag_name);
+        if (!tag) throw new Error("上游 release 没有 tag_name");
+        return tag;
+      }
+    } catch (e) {
+      if (String(e?.message || "").includes("没有 tag_name")) throw e;
+      last = e?.cause?.code || e?.message || String(e);
+    }
+    await new Promise((r) => setTimeout(r, 1200 * (i + 1)));
+  }
+  throw new Error(`查上游 release 失败：${last}`);
 }
 
 function run(cmd, args, opts = {}) {
@@ -182,6 +196,13 @@ export async function syncSource({
     }
     writeState(dataDir, { ...state, repo, ref, tag, head: headOf(runner, git, src), clonedAt: new Date(now).toISOString(), checkedAt: now });
     return { status: "cloned", tag, src };
+  }
+
+  // 上次 clone 可能被宿主重启打断：.git 在、工作树不完整 —— 这里补一次 sparse-checkout
+  if (!fs.existsSync(path.join(src, "packages", "standalone", "cli.mjs"))) {
+    log("[source] 检出目录不完整（可能被中断），补跑 sparse-checkout\n");
+    const fix = runner(git, ["-C", src, "sparse-checkout", "set", ...SPARSE_DIRS], { timeoutMs: 900_000, log });
+    if (fix.code !== 0) throw new Error(`补 sparse-checkout 失败（exit ${fix.code}）：${tail(fix.out)}`);
   }
 
   let target = ref === "latest" ? "" : ref;
