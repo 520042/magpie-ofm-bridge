@@ -376,11 +376,16 @@ export default async function ofmBridge(input, options = {}) {
           if (!summary?.ok || !summary.json) {
             return { error: summary ? `读取服务概况失败（HTTP ${summary.status}）` : "读取服务概况异常", signIn: "kept" };
           }
-          const models = cache?.base === gw.base ? cache.rows : [];
+          // usage 可能先于 models 被调用：缓存空就现取一次，否则「可调用模型」会显示 0
+          let modelRows = cache?.base === gw.base ? cache.rows : [];
+          if (!modelRows.length) {
+            const m = await apiGET(gw.base, gw.key, "/v1/models").catch(() => null);
+            modelRows = Array.isArray(m?.json?.data) ? m.json.data : [];
+          }
           const windows = windowsFromService({
             summary: summary.json,
             stats: stats?.json,
-            models,
+            models: modelRows,
             version: health?.json?.version || summary.json.version,
             sourceTag: runtime.sourceState()?.tag,
           });
