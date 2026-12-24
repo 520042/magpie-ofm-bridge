@@ -26,6 +26,7 @@
       "baseURL": "http://127.0.0.1:18910",
       "apiKey": "",
       "nodePath": "",
+      "bunPath": "",
       "gitPath": "",
       "dataDir": "",
       "creditRefreshSec": 300,

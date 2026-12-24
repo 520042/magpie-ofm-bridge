@@ -51,6 +51,7 @@ function opts(options) {
     upstreamRepo: str(o.upstreamRepo) || "Ebony-Vinyl/dsh-our-free-model",
     upstreamRef: str(o.upstreamRef) || "latest",
     nodePath: str(o.nodePath),
+    bunPath: str(o.bunPath),
     gitPath: str(o.gitPath),
     dataDir: str(o.dataDir),
     refreshSec: Math.max(30, num(o.creditRefreshSec, 300)),
@@ -195,6 +196,7 @@ export default async function ofmBridge(input, options = {}) {
     upstreamRepo: cfg.upstreamRepo,
     upstreamRef: cfg.upstreamRef,
     nodePath: cfg.nodePath,
+    bunPath: cfg.bunPath,
     gitPath: cfg.gitPath,
   });
 
@@ -354,7 +356,10 @@ export default async function ofmBridge(input, options = {}) {
             }
             lastKnown = { base, key };
             ensureProxy().catch(() => {});
-            return { type: "success", key: `${base} ${key}` };
+            // 只回 Key：Magpie 会把这里返回的字符串直接当 apiKey 塞进 Authorization，
+            // 回 "base key" 会变成 `Bearer http://... key` → 上游 401（实测踩到）。
+            // 要连远程实例请改插件选项 baseURL，而不是在登录里拼地址。
+            return { type: "success", key };
           },
         },
       ],

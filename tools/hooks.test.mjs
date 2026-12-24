@@ -142,7 +142,9 @@ test("authorize：留空也能自动读托管 Key 并验活", async () => {
     const method = plugin.auth.methods[0];
     const r = await method.authorize({ endpoint: "" });
     assert.equal(r.type, "success", r.error || "");
-    assert.ok(r.key.startsWith(fake.url));
+    // 只回 Key，不能回 "base key"（否则 Magpie 会拼出 `Bearer http://... key`）
+    assert.equal(r.key, FAKE_KEY);
+    assert.doesNotMatch(r.key, /^https?:\/\//);
   } finally {
     await plugin.lifecycle.dispose();
     await fake.close();

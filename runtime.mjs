@@ -86,6 +86,27 @@ export function gitOf(options) {
  * ⚠️ 不能用 `process.execPath` 兜底 —— Magpie 插件宿主跑在 bun 上，
  * 拿 bun 去跑 OFM 属于换运行时，行为没验证过。找不到 node 就直接报错。
  */
+/**
+ * 找 Bun：上游 OpenCode 免费车道推理硬性要求本机 Bun（实测报
+ * 「OpenCode 免费车道推理需要本机 Bun…或把路径写入 OUR_FREE_MODEL_BUN」）。
+ * Magpie 自己就带一份 `~/.cache/magpie/bun/<ver>/magpie-bun.exe`，优先复用它。
+ */
+export function bunOf(options = {}) {
+  const explicit = str(options.bunPath);
+  if (explicit) return fs.existsSync(explicit) ? explicit : "";
+  const fromPath = which("bun") || which("bun.exe");
+  if (fromPath) return fromPath;
+  const root = path.join(process.env.USERPROFILE || process.env.HOME || "", ".cache", "magpie", "bun");
+  try {
+    const dirs = fs.readdirSync(root).filter((d) => /^\d/.test(d)).sort().reverse();
+    for (const d of dirs) {
+      const p = path.join(root, d, process.platform === "win32" ? "magpie-bun.exe" : "magpie-bun");
+      if (fs.existsSync(p)) return p;
+    }
+  } catch { /* 没有就算了 */ }
+  return "";
+}
+
 export function nodeOf(options) {
   const explicit = str(options.nodePath);
   if (explicit) return fs.existsSync(explicit) ? explicit : "";
@@ -381,7 +402,11 @@ function createRuntime(dataDir, options) {
       stdio: ["ignore", logFd, logFd],
       windowsHide: true,
       detached: true, // 跨宿主存活：Magpie 插件宿主重启不再带走服务（502 空窗的根因）
-      env: { ...process.env, OFM_HOME: homeDir },
+      env: {
+        ...process.env,
+        OFM_HOME: homeDir,
+        ...(bunOf(options) ? { OUR_FREE_MODEL_BUN: bunOf(options) } : {}),
+      },
     });
     const pid = child.pid;
     try { child.unref(); } catch { /* ignore */ }
