@@ -1,0 +1,6 @@
+node_modules/
+*.log
+.tmp/
+*_state.json
+src/
+home/

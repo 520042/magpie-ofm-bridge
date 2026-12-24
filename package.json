@@ -1,0 +1,47 @@
+{
+  "name": "magpie-ofm-bridge",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./index.mjs",
+  "description": "把上游 Our Free Model（OFM）独立服务桥接为 Magpie 供应商：托管源码、模型接入、积分总览、侧栏控制台页",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test tools/*.test.mjs"
+  },
+  "magpie": {
+    "name": "Our Free Model 桥接",
+    "summary": {
+      "zh": "桥接上游 Our Free Model：插件自己拉源码并托管服务，模型接入 + 用量总览 + 侧栏控制台页（经 magpie web 远程可用）。",
+      "en": "Bridge the upstream Our Free Model service: plugin provisions the source, runs it, and exposes models, usage and a sidebar console page."
+    },
+    "maxConcurrency": 3,
+    "options": {
+      "autoStart": true,
+      "autoUpdate": true,
+      "updateIntervalHours": 6,
+      "upstreamRepo": "Ebony-Vinyl/dsh-our-free-model",
+      "upstreamRef": "latest",
+      "port": 18910,
+      "consolePort": 18911,
+      "baseURL": "http://127.0.0.1:18910",
+      "apiKey": "",
+      "nodePath": "",
+      "gitPath": "",
+      "dataDir": "",
+      "creditRefreshSec": 300,
+      "consoleUrl": ""
+    },
+    "page": {
+      "title": "Our Free Model",
+      "titles": {
+        "zh": "OFM 控制台"
+      },
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "service": {
+        "port": 18911,
+        "option": "consolePort"
+      }
+    }
+  }
+}

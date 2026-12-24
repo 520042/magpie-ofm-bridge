@@ -1,0 +1,44 @@
+{
+  "$comment": "上游契约基线。每个条目 = 桥接插件依赖的一个上游事实。blob 变了 = 对应接口要复核。由 tools/check-upstream.mjs 校验/推进，勿手改 sha。",
+  "lockedAt": "2026-12-24T08:20:00.000Z",
+  "repo": "Ebony-Vinyl/dsh-our-free-model",
+  "tag": "v3.2.6",
+  "notes": "桥接只按 HTTP 消费上游：GET /health（免鉴权，判 service 字段）、GET /v1/models 与 POST /v1/chat/completions（Bearer settings.json 的 forwardKey）、GET /api/management/summary 与 /api/management/stats（Bearer）、POST /api/management/session（换控制台 cookie）。托管方式：sparse clone 后 `node packages/standalone/cli.mjs --port N --data-dir D`。",
+  "contracts": [
+    {
+      "id": "cli-args",
+      "path": "packages/standalone/cli.mjs",
+      "blob": "b3b92f171941c0a1f9d83f27b39257ed0e45222b",
+      "markers": ["--data-dir", "--port", "startStandalone"],
+      "impact": "高 —— 参数改名或入口换掉，插件托管起不来"
+    },
+    {
+      "id": "service-key",
+      "path": "packages/standalone/service.mjs",
+      "blob": "6b7176b62483ae81c0c0daa0ad0673b8094a6f04",
+      "markers": ["forwardKey"],
+      "impact": "高 —— Key 存放位置变了，插件读不到就全部 401"
+    },
+    {
+      "id": "management-session",
+      "path": "packages/standalone/management.mjs",
+      "blob": "247414e350e23f75d68fab01c37536a6526c944b",
+      "markers": ["forwardKey", "sessions"],
+      "impact": "高 —— 控制台会话接口变了，侧栏「OFM 控制台」页进不去"
+    },
+    {
+      "id": "web-built",
+      "path": "packages/standalone/web/index.html",
+      "blob": "80de47f9f14b46ce541e854e891055089bcf6984",
+      "markers": [],
+      "impact": "中 —— 前端产物不再入库就得在插件里加构建步骤"
+    },
+    {
+      "id": "pkg-standalone",
+      "path": "packages/standalone/package.json",
+      "blob": "11cee028b01321ae2c4ae160e59f7588f2cace13",
+      "markers": ["our-free-model-standalone"],
+      "impact": "中 —— 包名/engines 变了要同步探活判据与 Node 要求"
+    }
+  ]
+}

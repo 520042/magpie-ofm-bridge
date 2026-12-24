@@ -1,0 +1,120 @@
+name: 上游契约同步
+
+# 本插件不 vendor 上游代码（运行时 sparse clone），所以「上游改了接口」这件事
+# 必须在 CI 里被抓住，而不是等本机 Magpie 起不来才发现。
+#
+# 分工（与 magpie-wb2api-bridge 的三条链路同构）：
+#   · 本文件盯**上游契约**：tag、`cli.mjs` 参数、`forwardKey` 位置、
+#     管理会话接口、前端产物是否还入库 —— 漂移就开 Issue
+#   · `verify.yml` 盯**我们自己的代码**：语法 + 假服务全链路测试
+#   · 运行时自动更新在插件里（`autoUpdate` + `updateIntervalHours`），
+#     不需要 CI 提交二进制 —— 上游没有 Linux 包，源码才是跨平台产物
+
+on:
+  schedule:
+    # 每 6 小时的第 17 分（UTC），与插件运行时的检查节奏一致
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "复核通过后把 upstream.lock.json 推进到最新 tag（marker 丢失时会自动拒绝）"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: 契约校验
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -u
+          node tools/check-upstream.mjs --json | tee /tmp/check.json
+          STATUS=$(node -e "
+            const fs=require('fs');
+            const lines=fs.readFileSync('/tmp/check.json','utf8').trim().split('\n');
+            const j=JSON.parse(lines[lines.length-1]);
+            console.log(j.status);
+          ")
+          TAG=$(node -e "
+            const fs=require('fs');
+            const lines=fs.readFileSync('/tmp/check.json','utf8').trim().split('\n');
+            console.log(JSON.parse(lines[lines.length-1]).tag||'?');
+          ")
+          echo "status=$STATUS" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "状态：$STATUS（上游 $TAG）"
+
+      - name: 有漂移则开 Issue
+        if: steps.check.outputs.status == 'drift' || steps.check.outputs.status == 'broken'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.check.outputs.tag }}"
+          TITLE="上游 OFM 契约漂移：$TAG"
+          if gh issue list --search "$TITLE in:title" --json title --jq '.[].title' | grep -qF "$TITLE"; then
+            echo "已开过，跳过"
+            exit 0
+          fi
+          {
+            echo "CI 比对 \`upstream.lock.json\` 与上游 \`Ebony-Vinyl/dsh-our-free-model\` 最新 release，结果：**${{ steps.check.outputs.status }}**"
+            echo ""
+            echo '```json'
+            cat /tmp/check.json
+            echo '```'
+            echo ""
+            if [ "${{ steps.check.outputs.status }}" = "broken" ]; then
+              echo "⚠️ 有 marker 丢失：桥接代码要改（多半是 \`forwardKey\` 位置、\`cli.mjs\` 参数或管理会话接口变了）。"
+            else
+              echo "内容变了但关键字都在：先跑 \`node tools/check-upstream.mjs --bump\` 推进基线，再按需复核映射。"
+            fi
+            echo ""
+            echo "本地复核顺序：\`node --test tools/*.test.mjs\` → \`node tools/check-upstream.mjs\` → 真机起服务看 \`/health\`。"
+            echo ""
+            echo "<sub>由 \`.github/workflows/upstream-sync.yml\` 自动生成</sub>"
+          } > /tmp/issue.md
+          gh issue create --title "$TITLE" --body-file /tmp/issue.md --label "upstream-sync" \
+            || gh issue create --title "$TITLE" --body-file /tmp/issue.md
+
+      - name: 手动推进基线
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.bump == 'true'
+        run: |
+          set -e
+          node tools/check-upstream.mjs --bump || { echo "拒绝推进（marker 丢失）"; exit 1; }
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add upstream.lock.json
+          if git diff --cached --quiet; then echo "基线无变化"; exit 0; fi
+          git commit -m "chore(upstream): 基线推进到 ${{ steps.check.outputs.tag }}"
+          git push
+
+      - name: 汇总
+        run: |
+          {
+            echo "### 上游契约同步"
+            echo ""
+            echo "| 项 | 值 |"
+            echo "|---|---|"
+            echo "| 状态 | \`${{ steps.check.outputs.status }}\` |"
+            echo "| 上游 tag | \`${{ steps.check.outputs.tag }}\` |"
+            echo ""
+            echo '```json'
+            cat /tmp/check.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

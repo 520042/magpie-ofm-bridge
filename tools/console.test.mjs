@@ -1,0 +1,129 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createConsoleProxy, isAllowedPath, rewriteCookieForOurSide } from "../console.mjs";
+import { FAKE_KEY, startFakeOfm } from "./fake-ofm.mjs";
+
+test("isAllowedPath：只放行控制台路径，挡掉 /v1 与换会话接口", () => {
+  assert.equal(isAllowedPath("/"), true);
+  assert.equal(isAllowedPath("/assets/app.js"), true);
+  assert.equal(isAllowedPath("/_ofm-shared-client-FvbbT4U0.js"), true);
+  assert.equal(isAllowedPath("/api/management/summary"), true);
+  assert.equal(isAllowedPath("/api/management/channels/rpc"), true);
+  assert.equal(isAllowedPath("/favicon.ico"), true);
+  assert.equal(isAllowedPath("/v1/chat/completions"), false, "推理不该经桥页");
+  assert.equal(isAllowedPath("/api/management/session"), false, "换会话只能代理自己做");
+  assert.equal(isAllowedPath("/../../etc/passwd"), false);
+});
+
+test("rewriteCookieForOurSide：只留键值并补安全属性", () => {
+  assert.equal(
+    rewriteCookieForOurSide("ofmb=abc; Path=/; HttpOnly; Secure", { secure: false }),
+    "ofmb=abc; Path=/; HttpOnly; SameSite=Lax; Max-Age=28800",
+  );
+  const s = rewriteCookieForOurSide("ofmb=abc", { secure: true });
+  assert.ok(s.includes("SameSite=None") && s.includes("Secure"));
+  assert.equal(rewriteCookieForOurSide("", { secure: false }), "");
+});
+
+async function withProxy(getKey, extra = {}) {
+  const fake = await startFakeOfm();
+  const proxy = createConsoleProxy({ port: 0, upstream: fake.url, getKey, ...extra });
+  const { address } = await proxy.listen();
+  return { fake, proxy, address };
+}
+
+function cookieOf(res) {
+  const raw = res.headers.getSetCookie ? res.headers.getSetCookie()[0] : res.headers.get("set-cookie");
+  return String(raw || "").split(";")[0];
+}
+
+test("桥页流程：无会话给引导页 → /enter 换会话 → 代理控制台并剥掉 frame-ancestors", async () => {
+  const { fake, proxy, address } = await withProxy(async () => FAKE_KEY);
+  try {
+    const gate = await fetch(`${address}/`);
+    assert.equal(gate.status, 200);
+    const html = await gate.text();
+    assert.match(html, /进入控制台/);
+
+    const enter = await fetch(`${address}/enter`, { method: "POST", redirect: "manual" });
+    assert.equal(enter.status, 303);
+    assert.equal(enter.headers.get("location"), "/");
+    const cookie = cookieOf(enter);
+    assert.match(cookie, /^ofmb=/);
+    await enter.body?.cancel?.();
+
+    const home = await fetch(`${address}/`, { headers: { cookie } });
+    assert.equal(home.status, 200);
+    assert.match(await home.text(), /OFM 控制台/);
+    assert.equal(home.headers.get("set-cookie"), null, "上游 cookie 不许漏给浏览器");
+    assert.equal(home.headers.get("x-frame-options"), "SAMEORIGIN");
+    assert.doesNotMatch(String(home.headers.get("content-security-policy") || ""), /frame-ancestors/);
+
+    const asset = await fetch(`${address}/assets/app.js`, { headers: { cookie } });
+    assert.equal(asset.status, 200);
+    assert.match(await asset.text(), /console\.log/);
+
+    const inference = await fetch(`${address}/v1/models`, { headers: { cookie } });
+    assert.equal(inference.status, 404);
+    const session = await fetch(`${address}/api/management/session`, { method: "POST", headers: { cookie }, body: "{}" });
+    assert.equal(session.status, 404);
+  } finally {
+    await proxy.close();
+    await fake.close();
+  }
+});
+
+test("一次性 /open/<token>：用过即废；Key 不对时报可读错误", async () => {
+  const { fake, proxy, address } = await withProxy(async () => FAKE_KEY);
+  try {
+    const ticket = proxy.ticket();
+    assert.match(ticket, /^\/open\/[\w-]+$/);
+    const first = await fetch(`${address}${ticket}`, { redirect: "manual" });
+    assert.equal(first.status, 303);
+    assert.match(cookieOf(first), /^ofmb=/);
+    await first.body?.cancel?.();
+    const again = await fetch(`${address}${ticket}`, { redirect: "manual" });
+    assert.equal(again.status, 401, "票据必须一次性");
+
+    const bogus = await fetch(`${address}/open/nope`);
+    assert.equal(bogus.status, 401);
+  } finally {
+    await proxy.close();
+    await fake.close();
+  }
+
+  const bad = await withProxy(async () => "");
+  try {
+    const r = await fetch(`${bad.address}/enter`, { method: "POST" });
+    assert.equal(r.status, 502);
+    assert.match(await r.text(), /forwardKey/);
+  } finally {
+    await bad.proxy.close();
+    await bad.fake.close();
+  }
+});
+
+test("/remote/close 清掉自己的会话；/healthz 报上游与在线会话数", async () => {
+  const { fake, proxy, address } = await withProxy(async () => FAKE_KEY);
+  try {
+    const enter = await fetch(`${address}/enter`, { method: "POST", redirect: "manual" });
+    const cookie = cookieOf(enter);
+    await enter.body?.cancel?.();
+    assert.equal((await fetch(`${address}/`, { headers: { cookie } })).status, 200);
+
+    const closed = await fetch(`${address}/remote/close`, { method: "POST", headers: { cookie } });
+    assert.equal(closed.status, 200);
+    // 关掉会话后回到引导页（200 + 「进入控制台」按钮），而不是白屏
+    const after = await fetch(`${address}/`, { headers: { cookie } });
+    assert.equal(after.status, 200);
+    assert.match(await after.text(), /进入控制台/);
+
+    const health = await (await fetch(`${address}/healthz`)).json();
+    assert.equal(health.ok, true);
+    assert.equal(health.upstream, fake.url);
+    assert.equal(typeof health.sessions, "number");
+  } finally {
+    await proxy.close();
+    await fake.close();
+  }
+});
