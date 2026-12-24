@@ -215,11 +215,13 @@ export default async function ofmBridge(input, options = {}) {
       port: cfg.consolePort,
       upstream: runtime.status()?.base || cfg.baseURL,
       getKey: async () => {
-        const fromSettings = runtime.forwardKey();
+        // 优先 managementKey：上游用它换的会话带 privileged 权限，后台全部接口（含 agent-graph）可用；
+        // 回退 forwardKey（老会话/旧上游兼容）。
+        const fromSettings = runtime.managementKey() || runtime.forwardKey();
         if (fromSettings) return fromSettings;
         const st = runtime.status();
         const r = await apiGET(st?.base || cfg.baseURL, cfg.apiKey, "/api/management/summary", 3000);
-        return str(r.json?.settings?.forwardKey);
+        return str(r.json?.settings?.managementKey || r.json?.settings?.forwardKey);
       },
       log: () => {},
     });

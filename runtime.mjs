@@ -305,6 +305,16 @@ export function readForwardKey(homeDir) {
   }
 }
 
+/** 管理会话 Key：上游用它换的会话带 privileged 权限（forwardKey 换的会话没有，后台 agent-graph 等接口会 403）。 */
+export function readManagementKey(homeDir) {
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(homeDir, "settings.json"), "utf8"));
+    return str(j.managementKey);
+  } catch {
+    return "";
+  }
+}
+
 /* ────────────────────────── 运行时 ────────────────────────── */
 
 const instances = new Map();
@@ -458,6 +468,9 @@ function createRuntime(dataDir, options) {
     },
     forwardKey() {
       return readForwardKey(homeDir);
+    },
+    managementKey() {
+      return readManagementKey(homeDir);
     },
     sourceState() {
       return readState(dataDir);

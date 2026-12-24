@@ -64,6 +64,7 @@ export function createConsoleProxy({
   const up = new URL(String(upstream).replace(/\/+$/, "") + "/");
   const sessions = new Map(); // id -> { cookie, until }
   const tickets = new Map(); // token -> until
+  let defaultSession = null; // { cookie, until } —— 供代理链剥掉 Set-Cookie 时复用
   let closed = false;
 
   const prune = () => {
@@ -87,9 +88,9 @@ export function createConsoleProxy({
 
   const fail = (res, code, msg) => send(res, code, { "content-type": "text/plain; charset=utf-8" }, msg);
 
-  async function mintSession() {
+  async function upstreamSession() {
     const key = str(typeof getKey === "function" ? await getKey() : getKey);
-    if (!key) throw new Error("拿不到 OFM 的 forwardKey（服务数据目录 settings.json）");
+    if (!key) throw new Error("拿不到 OFM 的管理密钥（服务数据目录 settings.json）");
     const res = await fetch(`${up.origin}/api/management/session`, {
       method: "POST",
       headers: { "content-type": "application/json", origin: up.origin },
@@ -102,10 +103,24 @@ export function createConsoleProxy({
     const cookie = str(res.headers.get("set-cookie")).split(";")[0];
     await res.body?.cancel?.().catch(() => {});
     if (!res.ok || !cookie) throw new Error(`建立管理会话被拒（HTTP ${res.status}）`);
+    return { cookie, until: Date.now() + sessionMs };
+  }
+
+  async function mintSession() {
+    const s = await upstreamSession();
     if (sessions.size >= MAX_SESSIONS) sessions.delete(sessions.keys().next().value);
     const id = crypto.randomBytes(24).toString("base64url");
-    sessions.set(id, { cookie, until: Date.now() + sessionMs });
+    sessions.set(id, s);
     return id;
+  }
+
+  // 公网经过 Magpie 的 /_magpie/service 代理时，外层会把 Set-Cookie 与 Location 剥掉，
+  // 浏览器侧拿不到 ofmb cookie，导致每次请求都像「无会话」。这里缓存一个默认上游管理会话，
+  // 无 cookie 时直接复用，保证点开侧栏即直达后台（本地桌面与公网行为一致）。
+  async function defaultUpstreamSession() {
+    if (defaultSession && defaultSession.until > Date.now()) return defaultSession;
+    defaultSession = await upstreamSession();
+    return defaultSession;
   }
 
   const INTERSTITIAL = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>进入 OFM 控制台</title>
@@ -127,7 +142,9 @@ export function createConsoleProxy({
     for (const name of ["content-type", "accept", "accept-language", "user-agent", "content-length"]) {
       if (req.headers[name]) headers[name] = req.headers[name];
     }
-    const out = http.request(new URL(target.pathname + target.search, up.origin), { method: req.method, headers }, (back) => {
+    const upUrl = new URL(target.pathname + target.search, up.origin);
+    upUrl.searchParams.delete("ofmb");
+    const out = http.request(upUrl, { method: req.method, headers }, (back) => {
       const passed = {};
       for (const name of ["content-type", "content-length", "x-content-type-options", "content-security-policy"]) {
         const v = back.headers[name];
@@ -137,7 +154,10 @@ export function createConsoleProxy({
           : v;
       }
       passed["cache-control"] = "no-store";
-      passed["x-frame-options"] = "SAMEORIGIN";
+      // 上游 CSP 的 frame-ancestors 已在上面剥掉；这里不能再设 X-Frame-Options: SAMEORIGIN，
+      // 否则桌面窗口里侧栏 iframe 从 8802 域加载 18911（跨域）会被浏览器拒绝。
+      // 桥页只监听回环、只放行控制台路径，对外可达性由 Magpie web 鉴权决定。
+      passed["x-frame-options"] = "ALLOWALL";
       // 注意：这里不能走 send()——send 会立刻 res.end，把上游 body 截成空
       res.writeHead(back.statusCode || 502, passed);
       back.pipe(res);
@@ -187,10 +207,23 @@ export function createConsoleProxy({
     }
 
     const id = cookieOf(req);
-    const session = id ? sessions.get(id) : null;
+    let session = id ? sessions.get(id) : null;
     if (!session) {
-      if (target.pathname === "/") return send(res, 200, { "content-type": "text/html; charset=utf-8" }, INTERSTITIAL);
-      return fail(res, 401, "请先从 Magpie 的「OFM 控制台」页进入（桥页会话缺失或已过期）");
+      // 点开侧栏即直达后台（与老插件 /ofm-admin 效果一致）：无浏览器 cookie 时直接复用
+      // 默认上游管理会话，不依赖 Set-Cookie / 303 跳转——公网 /_magpie/service 代理会剥掉
+      // 这两个头，若靠它们浏览器侧永远拿不到会话。Key 始终留在桥页，不进浏览器。
+      try {
+        session = await defaultUpstreamSession();
+      } catch (e) {
+        log(`[console] 自动建会话失败：${e?.message ?? e}\n`);
+        const hint = String(e?.message ?? e);
+        if (target.pathname === "/" && req.method === "GET") {
+          return send(res, 200, { "content-type": "text/html; charset=utf-8" },
+            INTERSTITIAL.replace("点击下方按钮，用本机服务的管理会话进入后台（账号、渠道、积分、日志都在这里）。",
+              `后台尚未就绪：${hint}。等上游服务启动后刷新本页即可自动进入。`));
+        }
+        return fail(res, 401, `请先从 Magpie 的「OFM 控制台」页进入（${hint}）`);
+      }
     }
     session.until = Date.now() + sessionMs;
     return proxy(req, res, session, secure);
