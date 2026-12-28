@@ -6,11 +6,16 @@
 //   magpie 版本较旧时同样是 ""。
 //   注意：必须先由 page/index.html 加载 <script src="_magpie/bridge.js">，window.magpie 才存在。
 //
-// 地址优先级（0.2.6，照交接文档 F12/F13）：
-//   ① 同域相对 service：公网/代理入口可能不注入 window.magpie.service，但页面 URL 带
-//      /_magpie/plugin/<hash>/ 前缀，拼出 <前缀>_magpie/service/ 即可经 Magpie 自己的代理进后台；
-//   ② window.magpie.service；
-//   ③ 回环 http://127.0.0.1:<consolePort>。
+// 地址优先级（0.2.7，实测校正）：
+//   ① window.magpie.service 非空（公网/代理入口由 magpie 注入）→ 用它；
+//   ② 桌面 Magpie 外壳：WebView2 实际 URL 是 http://wails.localhost/?view=plugin-…，
+//      它的 iframe 在 http://wails.localhost/_magpie/plugin/<hash>/page/index.html 下，
+//      但 wails.localhost 只服务页面文件、没有 /_magpie/…/_magpie/service/ 代理
+//      （0.2.6 把它当相对 service 跳过去 → 404 page not found），必须走回环
+//      http://127.0.0.1:<consolePort>；
+//   ③ 公网 Web 入口（非回环、非 wails.localhost、无 service）：交接文档 F12 —— 从页面 URL 的
+//      /_magpie/plugin/<hash>/ 前缀拼同域相对 service（<前缀>_magpie/service/）；
+//   ④ 兜底仍是回环。
 //   withTimeout 兜底：bridge.js 没加载 / 宿主不回应时 ready 和 options.get 不能无限挂起。
 //
 // 关于沙箱与 CSP：
@@ -77,7 +82,10 @@
   }
   const relService = relativeService();
   const local = `http://127.0.0.1:${port}`;
-  const base = (relService || service || local).replace(/\/+$/, "");
+  // 桌面 Magpie 外壳（WebView2 历史实锤 http://wails.localhost/...）没有 _magpie/service 代理，
+  // 不能走相对路径（会 404 page not found）——桌面一律回落回环。
+  const appShell = /^(?:127(?:\.\d+){3}|localhost|\[::1\]|wails\.localhost)$/i.test(location.hostname);
+  const base = (service || (appShell ? local : relService || local)).replace(/\/+$/, "");
   const target = base + "/";
 
   if (manual) {
@@ -88,7 +96,7 @@
 
   // 确实进不去的唯一情况：页面是 https 打开却既没有同域相对 service 也没有 magpie.service ——
   // 那是 Magpie 版本旧，浏览器也不允许 https 页面跳 http://127.0.0.1。
-  const httpsRemote = location.protocol === "https:" && !relService && !service;
+  const httpsRemote = location.protocol === "https:" && !service && !appShell && !relService;
   if (httpsRemote) {
     if (msg) {
       msg.textContent =

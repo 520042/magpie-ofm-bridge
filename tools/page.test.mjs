@@ -34,10 +34,12 @@ test("boot.js：service 非空用它，为空一律当本机 127.0.0.1:consolePo
   assert.match(code, /options\?\.consolePort/);
   assert.match(code, /const fallbackPort = 18911;/);
   assert.ok(code.includes("const local = `http://127.0.0.1:${port}`"), "本机回落必须写死回环地址");
-  // 桌面 Magpie 用 WebView2 加载插件页，hostname 是空字符串，禁止再用它判远程（0.2.0 的 bug）
-  assert.doesNotMatch(code, /location\.hostname/);
+  // 0.2.0 的 bug 是「hostname 不在回环白名单就 return」；现在 hostname 只用来识别桌面外壳
+  // （wails.localhost），不再拿它当「远程/本机」的拦截条件。
+  assert.match(code, /const appShell = .*location\.hostname/);
+  assert.doesNotMatch(code, /loopback\s*&&\s*!loopback/);
   // 唯一允许放弃的条件：https 且既没有同域相对 service 也没有 magpie.service（旧版 Magpie）
-  assert.match(code, /location\.protocol === "https:" && !relService && !service/);
+  assert.match(code, /location\.protocol === "https:" && !service && !appShell && !relService/);
 });
 
 test("boot.js：地址优先级 = 同域相对 service → magpie.service → 回环；ready/options 有超时", () => {
@@ -45,7 +47,8 @@ test("boot.js：地址优先级 = 同域相对 service → magpie.service → �
   // F12：公网入口不注入 service，从 /_magpie/plugin/<hash>/ 前缀推导 _magpie/service/
   assert.match(code, /_magpie\\\/plugin/, "必须匹配 /_magpie/plugin/<hash>/ 前缀");
   assert.match(code, /"_magpie\/service\/"/, "拼出相对 service 路径");
-  assert.match(code, /\(relService \|\| service \|\| local\)/, "优先级必须是 relService → service → local");
+  assert.match(code, /\(service \|\| \(appShell \? local : relService \|\| local\)\)/, "优先级：service → 桌面外壳走 local → 公网走 relService → local");
+  assert.match(code, /wails\\.localhost/, "桌面外壳 wails.localhost 必须识别（0.2.6 曾把它当公网跳相对 service → 404）");
   // F13：bridge.js 缺失或宿主不回应时，ready 与 options.get 不能无限挂起
   assert.match(code, /const withTimeout =/, "必须带 withTimeout");
   assert.match(code, /withTimeout\(window\.magpie\.ready, 1500\)/);
