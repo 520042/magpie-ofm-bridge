@@ -20,6 +20,9 @@
       </p>
       <p class="sub">账号、渠道、积分、签到和请求日志都在这个后台里管理；Magpie 只负责把模型接进对话。</p>
     </main>
+    <!-- Magpie 宿主桥：定义 window.magpie（ready / service / options.get…）。
+         漏了它 window.magpie 恒为 undefined，云端永远拿不到 magpie.service。 -->
+    <script src="_magpie/bridge.js"></script>
     <script src="boot.js"></script>
   </body>
 </html>

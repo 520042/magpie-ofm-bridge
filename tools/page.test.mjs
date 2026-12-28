@@ -66,6 +66,13 @@ test("页面没有内联脚本/内联事件（沙箱会拦）", () => {
   assert.match(html, /<script src="boot\.js"><\/script>/);
 });
 
+test("必须先加载 Magpie 宿主桥 _magpie/bridge.js（否则 window.magpie 恒为 undefined）", () => {
+  assert.match(html, /<script src="_magpie\/bridge\.js"><\/script>/);
+  const bridgeAt = html.indexOf('src="_magpie/bridge.js"');
+  const bootAt = html.indexOf('src="boot.js"');
+  assert.ok(bridgeAt >= 0 && bootAt > bridgeAt, "bridge.js 必须在 boot.js 之前加载");
+});
+
 test("CSS 注释成对（防提前闭合把整页样式吃掉）", () => {
   assert.equal((css.match(/\/\*/g) || []).length, (css.match(/\*\//g) || []).length);
   assert.equal(css.split("{").length, css.split("}").length);
