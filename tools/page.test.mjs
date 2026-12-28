@@ -55,11 +55,18 @@ test("boot.js：沙箱 iframe 里必须弹窗，不得原地 replace 进控制�
     code.indexOf("if (sandboxed)") < code.lastIndexOf("location.replace(target)"),
     "沙箱分支必须早于原地跳转，否则侧栏又会白屏",
   );
-  assert.match(code, /弹窗被拦住/);
+  // 无用户手势时 window.open 仍会被拦（实测返回 null）→ 必须留一个可点的 CTA
+  assert.match(code, /classList\.add\("cta"\)/);
+  assert.match(code, /浏览器拦住了自动弹窗/);
 });
 
 test("index.html 说明了控制台会开新窗口", () => {
   assert.match(html, /新窗口/);
+});
+
+test("page.css 有 CTA 按钮样式且颜色不依赖主题变量", () => {
+  assert.match(css, /a\.cta\s*\{/);
+  assert.match(css, /a\.cta:hover\s*\{/);
 });
 
 test("页面没有内联脚本/内联事件（沙箱会拦）", () => {

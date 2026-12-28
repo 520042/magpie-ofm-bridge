@@ -70,7 +70,13 @@
     if (win) {
       if (msg) msg.textContent = "已在新窗口打开 OFM 控制台，这一页可以关掉。";
     } else if (msg) {
-      msg.textContent = `弹窗被拦住了。点下面的「手动打开」，或在浏览器直接访问 ${target}`;
+      // 没有用户手势时浏览器照样拦弹窗（实测 sandbox 下 window.open 返回 null）。
+      // 退回到一次点击：#manual 是 target="_blank" 的真链接，点了必开。
+      msg.textContent = "浏览器拦住了自动弹窗，点下面的按钮开新窗口进后台。";
+      if (manual) {
+        manual.textContent = "进入 OFM 控制台 →";
+        manual.classList.add("cta");
+      }
     }
     return;
   }
