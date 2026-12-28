@@ -37,13 +37,14 @@ function cookieOf(res) {
   return String(raw || "").split(";")[0];
 }
 
-test("桥页流程：无会话给引导页 → /enter 换会话 → 代理控制台并剥掉 frame-ancestors", async () => {
+test("桥页流程：无 cookie 直达控制台 → /enter 换会话 → 代理并剥掉 frame-ancestors", async () => {
   const { fake, proxy, address } = await withProxy(async () => FAKE_KEY);
   try {
-    const gate = await fetch(`${address}/`);
-    assert.equal(gate.status, 200);
-    const html = await gate.text();
-    assert.match(html, /进入控制台/);
+    // 0.2.0 起：无浏览器 cookie 时直接复用默认上游管理会话（公网代理会剥 Set-Cookie/303），
+    // 所以点开侧栏即进后台，不再先给一个「进入控制台」按钮。
+    const direct = await fetch(`${address}/`);
+    assert.equal(direct.status, 200);
+    assert.match(await direct.text(), /OFM 控制台/, "无 cookie 应直达后台");
 
     const enter = await fetch(`${address}/enter`, { method: "POST", redirect: "manual" });
     assert.equal(enter.status, 303);
@@ -56,7 +57,8 @@ test("桥页流程：无会话给引导页 → /enter 换会话 → 代理控制
     assert.equal(home.status, 200);
     assert.match(await home.text(), /OFM 控制台/);
     assert.equal(home.headers.get("set-cookie"), null, "上游 cookie 不许漏给浏览器");
-    assert.equal(home.headers.get("x-frame-options"), "SAMEORIGIN");
+    // Magpie 把桥页嵌在侧栏 iframe 里，SAMEORIGIN 会让整页空白，所以必须是 ALLOWALL
+    assert.equal(home.headers.get("x-frame-options"), "ALLOWALL");
     assert.doesNotMatch(String(home.headers.get("content-security-policy") || ""), /frame-ancestors/);
 
     const asset = await fetch(`${address}/assets/app.js`, { headers: { cookie } });
@@ -96,7 +98,7 @@ test("一次性 /open/<token>：用过即废；Key 不对时报可读错误", as
   try {
     const r = await fetch(`${bad.address}/enter`, { method: "POST" });
     assert.equal(r.status, 502);
-    assert.match(await r.text(), /forwardKey/);
+    assert.match(await r.text(), /管理密钥/);
   } finally {
     await bad.proxy.close();
     await bad.fake.close();
@@ -113,10 +115,10 @@ test("/remote/close 清掉自己的会话；/healthz 报上游与在线会话数
 
     const closed = await fetch(`${address}/remote/close`, { method: "POST", headers: { cookie } });
     assert.equal(closed.status, 200);
-    // 关掉会话后回到引导页（200 + 「进入控制台」按钮），而不是白屏
+    // 关掉的只是桥页这一层会话；默认上游会话仍可复用，所以再打开还是直达后台（不是白屏）
     const after = await fetch(`${address}/`, { headers: { cookie } });
     assert.equal(after.status, 200);
-    assert.match(await after.text(), /进入控制台/);
+    assert.match(await after.text(), /OFM 控制台/);
 
     const health = await (await fetch(`${address}/healthz`)).json();
     assert.equal(health.ok, true);
