@@ -36,8 +36,23 @@ test("boot.js：service 非空用它，为空一律当本机 127.0.0.1:consolePo
   assert.ok(code.includes("const local = `http://127.0.0.1:${port}`"), "本机回落必须写死回环地址");
   // 桌面 Magpie 用 WebView2 加载插件页，hostname 是空字符串，禁止再用它判远程（0.2.0 的 bug）
   assert.doesNotMatch(code, /location\.hostname/);
-  // 唯一允许不内嵌的条件：https 且没有 service（旧版 Magpie，浏览器也不许 https 里开 http）
-  assert.match(code, /location\.protocol === "https:" && !service/);
+  // 唯一允许放弃的条件：https 且既没有同域相对 service 也没有 magpie.service（旧版 Magpie）
+  assert.match(code, /location\.protocol === "https:" && !relService && !service/);
+});
+
+test("boot.js：地址优先级 = 同域相对 service → magpie.service → 回环；ready/options 有超时", () => {
+  const code = boot.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+  // F12：公网入口不注入 service，从 /_magpie/plugin/<hash>/ 前缀推导 _magpie/service/
+  assert.match(code, /_magpie\\\/plugin/, "必须匹配 /_magpie/plugin/<hash>/ 前缀");
+  assert.match(code, /"_magpie\/service\/"/, "拼出相对 service 路径");
+  assert.match(code, /\(relService \|\| service \|\| local\)/, "优先级必须是 relService → service → local");
+  // F13：bridge.js 缺失或宿主不回应时，ready 与 options.get 不能无限挂起
+  assert.match(code, /const withTimeout =/, "必须带 withTimeout");
+  assert.match(code, /withTimeout\(window\.magpie\.ready, 1500\)/);
+  assert.match(code, /withTimeout\(window\.magpie\?\.options\?\.get\?\.\(\), 1500\)/);
+  // 跳转前探活（no-cors GET /healthz）+ 30s 内每 800ms 重试
+  assert.match(code, /fetch\(target \+ "healthz", \{ mode: "no-cors"/);
+  assert.match(code, /await new Promise\(\(r\) => setTimeout\(r, 800\)\)/);
 });
 
 test("boot.js：同 frame 导航进桥页（不嵌 iframe、不弹窗）", () => {

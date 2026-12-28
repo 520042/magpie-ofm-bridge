@@ -205,8 +205,46 @@ export default async function ofmBridge(input, options = {}) {
   let proxy = null;
   let proxyErr = "";
   let proxyPromise = null;
+  let proxyRetryTimer = null;
+  let proxyRetryDelay = 500;
+  let proxyDisposed = false;
+
+  // 宿主重启时新旧进程会短暂重叠监听同一端口：只试一次 listen、撞 EADDRINUSE 就放弃，
+  // 桥页会永远空着（侧栏报 127.0.0.1 拒绝连接）。这里改为退避重试直到成功：
+  // 500ms → 1s → 2s → 5s → 10s → 30s 封顶。
+  function scheduleProxyRetry() {
+    if (proxyDisposed || proxyRetryTimer) return;
+    const delay = proxyRetryDelay;
+    proxyRetryDelay = Math.min(Math.round(proxyRetryDelay * 2), 30_000);
+    proxyRetryTimer = setTimeout(() => {
+      proxyRetryTimer = null;
+      ensureProxy().catch(() => {});
+    }, delay);
+    proxyRetryTimer.unref?.();
+  }
+
   function ensureProxy() {
-    if (!proxyPromise) proxyPromise = openProxy().finally(() => { /* 保留已建立的 proxy，失败时清空以便重试 */ if (!proxy) proxyPromise = null; });
+    if (proxy) return Promise.resolve(proxy);
+    if (!proxyPromise) {
+      proxyPromise = openProxy()
+        .then((p) => {
+          if (p) {
+            proxyRetryDelay = 500;
+            proxyErr = "";
+          }
+          return p;
+        })
+        .catch((e) => {
+          console.error(`[ofm-bridge] 控制台桥页启动失败（${proxyErr || e?.message || e}），稍后自动重试`);
+          throw e;
+        })
+        .finally(() => {
+          if (!proxy) {
+            proxyPromise = null;
+            scheduleProxyRetry();
+          }
+        });
+    }
     return proxyPromise;
   }
   async function openProxy() {
@@ -237,7 +275,7 @@ export default async function ofmBridge(input, options = {}) {
       proxyErr = e?.code === "EADDRINUSE"
         ? `控制台桥页端口 ${cfg.consolePort} 被占用：改选项 consolePort，或先停掉占用者`
         : `控制台桥页起不来：${e?.message ?? e}`;
-      if (e?.code !== "EADDRINUSE") throw e;
+      throw e;
     }
     return proxy;
   }
@@ -304,6 +342,11 @@ export default async function ofmBridge(input, options = {}) {
     // 只关桥页，不杀服务（服务要跨宿主存活，避免宿主重启造成 502 空窗）
     lifecycle: {
       dispose: async () => {
+        proxyDisposed = true;
+        if (proxyRetryTimer) {
+          clearTimeout(proxyRetryTimer);
+          proxyRetryTimer = null;
+        }
         try { await proxyPromise; } catch { /* 起不来就算了 */ }
         try { await proxy?.close(); } catch { /* ignore */ }
         proxy = null;

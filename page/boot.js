@@ -6,18 +6,20 @@
 //   magpie 版本较旧时同样是 ""。
 //   注意：必须先由 page/index.html 加载 <script src="_magpie/bridge.js">，window.magpie 才存在。
 //
-// 判定只有两分支：service 非空 → 用它；为空 → 一律当本机，跳 127.0.0.1:<consolePort>。
-// 不能拿 location.hostname 判「是不是本机」：桌面 Magpie 用 WebView2 加载插件页时它是空
-// 字符串，据此判远程会永远停在引导页（0.2.0 的 bug，本机与云端同时中招）。
+// 地址优先级（0.2.6，照交接文档 F12/F13）：
+//   ① 同域相对 service：公网/代理入口可能不注入 window.magpie.service，但页面 URL 带
+//      /_magpie/plugin/<hash>/ 前缀，拼出 <前缀>_magpie/service/ 即可经 Magpie 自己的代理进后台；
+//   ② window.magpie.service；
+//   ③ 回环 http://127.0.0.1:<consolePort>。
+//   withTimeout 兜底：bridge.js 没加载 / 宿主不回应时 ready 和 options.get 不能无限挂起。
 //
 // 关于沙箱与 CSP：
 //   · 插件页 iframe 是 sandbox="allow-scripts allow-forms allow-modals allow-popups
 //     allow-popups-to-escape-sandbox allow-downloads"，没有 allow-same-origin ——
-//     文档是 opaque origin（实测 self.origin === "null"），SPA 的 fetch 全算跨源，
-//     需要桥页 console.mjs 发 CORS 头（0.2.3 起）。
-//   · 不能在这一页里再嵌 iframe（0.2.3/0.2.4 试过）：Magpie 给插件页的 CSP 带
-//     frame-src 'none'，浏览器直接报「已阻止此内容」。必须用同 frame 导航
-//     location.replace —— workbuddy2api-bridge 也是这么做的。
+//     文档是 opaque origin（实测 self.origin === "null"），不能用 location.origin 拼址；
+//     SPA 的 fetch 全算跨源，需要桥页 console.mjs 发 CORS 头（0.2.3 起）。
+//   · 不能在这一页里再嵌 iframe：Magpie 给插件页的 CSP 带 frame-src 'none'，
+//     浏览器直接报「已阻止此内容」。必须同 frame 导航 location.replace。
 //   · 也不走 window.open：实测沙箱里无用户手势时返回 null，_blank 点击被宿主吞。
 (async () => {
   const fallbackPort = 18911;
@@ -26,18 +28,56 @@
   let service = "";
   let port = fallbackPort;
 
+  const withTimeout = (p, ms) =>
+    new Promise((resolve) => {
+      let done = false;
+      const t = setTimeout(() => {
+        if (!done) {
+          done = true;
+          resolve(undefined);
+        }
+      }, ms);
+      Promise.resolve(p).then(
+        (v) => {
+          if (!done) {
+            done = true;
+            clearTimeout(t);
+            resolve(v);
+          }
+        },
+        () => {
+          if (!done) {
+            done = true;
+            clearTimeout(t);
+            resolve(undefined);
+          }
+        },
+      );
+    });
+
   try {
-    await window.magpie?.ready;
+    if (window.magpie && window.magpie.ready) await withTimeout(window.magpie.ready, 1500);
     if (typeof window.magpie?.service === "string") service = window.magpie.service.trim();
   } catch {}
   try {
-    const options = await window.magpie?.options?.get?.();
+    const options = await withTimeout(window.magpie?.options?.get?.(), 1500);
     const configured = Number(options?.consolePort);
     if (Number.isInteger(configured) && configured >= 1024 && configured <= 65535) port = configured;
   } catch {}
 
+  // 公网/代理入口不注入 magpie.service 时，从 /_magpie/plugin/<hash>/ 前缀推导同域 service。
+  function relativeService() {
+    const m = location.pathname.match(/^(.*\/_magpie\/plugin\/[^/]+\/)/);
+    if (!m) return "";
+    try {
+      return new URL(m[1] + "_magpie/service/", location.href).href;
+    } catch {
+      return "";
+    }
+  }
+  const relService = relativeService();
   const local = `http://127.0.0.1:${port}`;
-  const base = (service || local).replace(/\/+$/, "");
+  const base = (relService || service || local).replace(/\/+$/, "");
   const target = base + "/";
 
   if (manual) {
@@ -46,9 +86,9 @@
     manual.rel = "noopener";
   }
 
-  // 确实进不去的唯一情况：页面是 https 打开（magpie web）却没拿到 service ——
+  // 确实进不去的唯一情况：页面是 https 打开却既没有同域相对 service 也没有 magpie.service ——
   // 那是 Magpie 版本旧，浏览器也不允许 https 页面跳 http://127.0.0.1。
-  const httpsRemote = location.protocol === "https:" && !service;
+  const httpsRemote = location.protocol === "https:" && !relService && !service;
   if (httpsRemote) {
     if (msg) {
       msg.textContent =
@@ -58,16 +98,44 @@
     return;
   }
 
-  if (msg) msg.textContent = "正在打开 OFM 控制台…";
-  // 兜底：正常情况 replace 会立刻卸载本页；万一被策略拦住，1.2s 后给出可点的重试入口。
-  setTimeout(() => {
-    if (msg && !document.hidden) {
-      msg.textContent = `没能自动进入控制台（目标 ${target}）。点下面的按钮重试。`;
-      if (manual) {
-        manual.textContent = "进入 OFM 控制台 →";
-        manual.classList.add("cta");
-      }
+  // 跳转前探活：宿主重启/端口瞬占时桥页可能还没监听，直接 replace 会看到「拒绝连接」。
+  // 用 no-cors GET 探测（不依赖 CORS，只要服务器有回应就算通）。
+  async function alive() {
+    try {
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), 2500);
+      await fetch(target + "healthz", { mode: "no-cors", cache: "no-store", signal: ac.signal });
+      clearTimeout(timer);
+      return true;
+    } catch {
+      return false;
     }
-  }, 1200);
-  location.replace(target);
+  }
+
+  const go = () => location.replace(target);
+  if (msg) msg.textContent = "正在打开 OFM 控制台…";
+  if (await alive()) {
+    go();
+    return;
+  }
+
+  if (msg) msg.textContent = "桥页正在启动，稍等…（自动重试中）";
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 800));
+    if (await alive()) {
+      go();
+      return;
+    }
+  }
+
+  if (msg) msg.textContent = `没能自动进入控制台（目标 ${target}）。点下面的按钮重试。`;
+  if (manual) {
+    manual.textContent = "重试进入 OFM 控制台 →";
+    manual.classList.add("cta");
+    manual.addEventListener("click", (e) => {
+      e.preventDefault();
+      location.href = target;
+    });
+  }
 })();
