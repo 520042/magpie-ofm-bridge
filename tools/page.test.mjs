@@ -28,13 +28,20 @@ test("page.service 的端口与 options.consolePort 默认值一致", () => {
   assert.notEqual(pkg.magpie.options.port, pkg.magpie.options.consolePort, "服务端口与桥页端口不能相同");
 });
 
-test("boot.js：优先 magpie.service，桌面回落 127.0.0.1:consolePort，跳桥页根路径", () => {
-  assert.match(boot, /window\.magpie\?\.service/);
-  assert.match(boot, /options\?\.consolePort/);
-  assert.match(boot, /location\.replace\(base \+ "\/"\)/);
-  assert.match(boot, /const fallbackPort = 18911;/);
-  // 非回环且没有 service 时必须给 SSH 提示而不是白屏
-  assert.match(boot, /ssh -N -L/);
+test("boot.js：service 非空用它，为空一律当本机跳 127.0.0.1:consolePort", () => {
+  // 断言只看代码，注释里解释旧 bug 时提到的 location.hostname 不算
+  const code = boot.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+  assert.match(code, /window\.magpie\?\.service/);
+  assert.match(code, /options\?\.consolePort/);
+  assert.match(code, /location\.replace\(target\)/);
+  assert.match(code, /const fallbackPort = 18911;/);
+  assert.match(code, /const local = `http:\/\/127\.0\.0\.1:\$\{port\}`/);
+  // 0.2.0 的 bug：桌面 Magpie 用 WebView2 加载插件页，hostname 是空字符串，
+  // 旧代码据此判成「远程」并停在引导页。这里禁止代码里再用 hostname 判断。
+  assert.doesNotMatch(code, /location\.hostname/);
+  // 唯一允许不跳转的条件：https 且没有 service（旧版 Magpie，浏览器也不许 https→http 跳转）
+  assert.match(code, /location\.protocol === "https:" && !service/);
+  assert.match(code, /没能自动跳转/);
 });
 
 test("页面没有内联脚本/内联事件（沙箱会拦）", () => {
