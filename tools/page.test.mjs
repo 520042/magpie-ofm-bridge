@@ -28,45 +28,36 @@ test("page.service 的端口与 options.consolePort 默认值一致", () => {
   assert.notEqual(pkg.magpie.options.port, pkg.magpie.options.consolePort, "服务端口与桥页端口不能相同");
 });
 
-test("boot.js：service 非空用它，为空一律当本机跳 127.0.0.1:consolePort", () => {
-  // 断言只看代码，注释里解释旧 bug 时提到的 location.hostname 不算
+test("boot.js：service 非空用它，为空一律当本机 127.0.0.1:consolePort", () => {
   const code = boot.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1");
   assert.match(code, /window\.magpie\?\.service/);
   assert.match(code, /options\?\.consolePort/);
-  assert.match(code, /location\.replace\(target\)/);
   assert.match(code, /const fallbackPort = 18911;/);
-  assert.match(code, /const local = `http:\/\/127\.0\.0\.1:\$\{port\}`/);
-  // 0.2.0 的 bug：桌面 Magpie 用 WebView2 加载插件页，hostname 是空字符串，
-  // 旧代码据此判成「远程」并停在引导页。这里禁止代码里再用 hostname 判断。
+  assert.ok(code.includes("const local = `http://127.0.0.1:${port}`"), "本机回落必须写死回环地址");
+  // 桌面 Magpie 用 WebView2 加载插件页，hostname 是空字符串，禁止再用它判远程（0.2.0 的 bug）
   assert.doesNotMatch(code, /location\.hostname/);
-  // 唯一允许不跳转的条件：https 且没有 service（旧版 Magpie，浏览器也不许 https→http 跳转）
+  // 唯一允许不内嵌的条件：https 且没有 service（旧版 Magpie，浏览器也不许 https 里开 http）
   assert.match(code, /location\.protocol === "https:" && !service/);
-  assert.match(code, /没能自动跳转/);
 });
 
-test("boot.js：沙箱 iframe 里必须弹窗，不得原地 replace 进控制台", () => {
+test("boot.js：侧栏里内嵌全屏 iframe 指向桥页，不导航也不弹窗", () => {
   const code = boot.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1");
-  // Magpie 的插件页 iframe 没有 allow-same-origin，SPA 在 opaque origin 下会卡死（0.2.1 回归）
-  assert.match(code, /void window\.localStorage/, "必须有沙箱自检");
-  assert.match(code, /window\.open\(target, "_blank"\)/, "沙箱里要弹正常窗口");
-  assert.match(code, /manual\.target = "_blank"/, "手动链接也得开新窗口");
-  // 顺序：sandboxed 分支必须 return 在原地跳转之前
-  assert.ok(
-    code.indexOf("if (sandboxed)") < code.lastIndexOf("location.replace(target)"),
-    "沙箱分支必须早于原地跳转，否则侧栏又会白屏",
-  );
-  // 无用户手势时 window.open 仍会被拦（实测返回 null）→ 必须留一个可点的 CTA
-  assert.match(code, /classList\.add\("cta"\)/);
-  assert.match(code, /浏览器拦住了自动弹窗/);
+  assert.match(code, /document\.createElement\("iframe"\)/, "必须内嵌 iframe");
+  assert.match(code, /frame\.src = target/);
+  assert.match(code, /id = "ofm-frame"/);
+  assert.doesNotMatch(code, /window\.open\(/, "0.2.2 的弹窗路线实测无效");
+  assert.doesNotMatch(code, /location\.replace\(/, "导航版实测停在 SPA 启动态，改用内嵌");
+  assert.match(code, /addEventListener\("load"/, "要有未加载出来的兜底提示");
 });
 
-test("index.html 说明了控制台会开新窗口", () => {
-  assert.match(html, /新窗口/);
+test("index.html 说明控制台内嵌在本页", () => {
+  assert.match(html, /内嵌在本页/);
 });
 
-test("page.css 有 CTA 按钮样式且颜色不依赖主题变量", () => {
+test("page.css 有全屏 iframe 样式", () => {
+  assert.match(css, /#ofm-frame\s*\{/);
+  assert.ok(css.includes("position: fixed"), "iframe 必须铺满侧栏");
   assert.match(css, /a\.cta\s*\{/);
-  assert.match(css, /a\.cta:hover\s*\{/);
 });
 
 test("页面没有内联脚本/内联事件（沙箱会拦）", () => {

@@ -129,3 +129,44 @@ test("/remote/close 清掉自己的会话；/healthz 报上游与在线会话数
     await fake.close();
   }
 });
+
+test("CORS：沙箱源 null 拿得到跨源许可，陌生源拿不到，OPTIONS 由桥页自答", async () => {
+  const { fake, proxy, address } = await withProxy(async () => FAKE_KEY);
+  try {
+    const pre = await fetch(`${address}/assets/app.js`, {
+      method: "OPTIONS",
+      headers: { origin: "null", "access-control-request-method": "GET", "access-control-request-headers": "content-type" },
+    });
+    assert.equal(pre.status, 204, "预检必须桥页自己答（上游不认 OPTIONS）");
+    assert.equal(pre.headers.get("access-control-allow-origin"), "null");
+    assert.equal(pre.headers.get("access-control-allow-credentials"), "true");
+    assert.match(String(pre.headers.get("access-control-allow-headers") || ""), /content-type/i);
+
+    const get = await fetch(`${address}/assets/app.js`, { headers: { origin: "null", accept: "*/*" } });
+    assert.equal(get.status, 200);
+    assert.equal(get.headers.get("access-control-allow-origin"), "null", "沙箱（opaque origin）必须能取控制台数据");
+
+    const hz = await fetch(`${address}/healthz`, { headers: { origin: "null" } });
+    assert.equal(hz.headers.get("access-control-allow-origin"), "null");
+
+    const lb = await fetch(`${address}/assets/app.js`, { headers: { origin: "http://127.0.0.1:8802" } });
+    assert.equal(lb.headers.get("access-control-allow-origin"), "http://127.0.0.1:8802", "回环源放行");
+
+    const evil = await fetch(`${address}/assets/app.js`, { headers: { origin: "https://evil.example" } });
+    assert.notEqual(evil.headers.get("access-control-allow-origin"), "https://evil.example", "陌生源不许放行");
+  } finally {
+    await proxy.close();
+    await fake.close();
+  }
+});
+
+test("CORS：corsOrigins 选项可追加远程入口的源", async () => {
+  const { fake, proxy, address } = await withProxy(async () => FAKE_KEY, { corsOrigins: "https://magpie.example.com" });
+  try {
+    const r = await fetch(`${address}/api/management/summary`, { headers: { origin: "https://magpie.example.com", accept: "application/json" } });
+    assert.equal(r.headers.get("access-control-allow-origin"), "https://magpie.example.com");
+  } finally {
+    await proxy.close();
+    await fake.close();
+  }
+});

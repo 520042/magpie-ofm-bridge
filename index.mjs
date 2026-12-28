@@ -57,6 +57,7 @@ function opts(options) {
     refreshSec: Math.max(30, num(o.creditRefreshSec, 300)),
     /** 控制台公网地址（完整 URL）；空 = 用本机桥页地址。 */
     consoleUrl: str(o.consoleUrl).replace(/\/+$/, ""),
+    corsOrigins: str(o.corsOrigins),
   };
 }
 
@@ -223,6 +224,9 @@ export default async function ofmBridge(input, options = {}) {
         const r = await apiGET(st?.base || cfg.baseURL, cfg.apiKey, "/api/management/summary", 3000);
         return str(r.json?.settings?.managementKey || r.json?.settings?.forwardKey);
       },
+      // 沙箱插件页（opaque origin）取控制台数据要靠桥页发 CORS 头；
+      // 除 null 与回环源外，远程入口的源由选项 corsOrigins 追加。
+      corsOrigins: cfg.corsOrigins,
       log: () => {},
     });
     try {

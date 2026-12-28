@@ -60,6 +60,7 @@ export function createConsoleProxy({
   log = () => {},
   sessionMs = SESSION_MS,
   server = http,
+  corsOrigins = [],
 } = {}) {
   const up = new URL(String(upstream).replace(/\/+$/, "") + "/");
   const sessions = new Map(); // id -> { cookie, until }
@@ -87,6 +88,31 @@ export function createConsoleProxy({
   }
 
   const fail = (res, code, msg) => send(res, code, { "content-type": "text/plain; charset=utf-8" }, msg);
+
+  // Magpie 把插件页放进 sandbox="allow-scripts …"（没有 allow-same-origin）的 iframe，
+  // 文档是 opaque origin（实测 self.origin === "null"），此时控制台 SPA 的每个 fetch
+  // 都算跨源：没有 CORS 许可就全部 "Failed to fetch"（实测），侧栏只剩白屏。
+  // 所以桥页必须自己发 CORS 头 —— 会话仍由本代理在服务端注入，浏览器不需要拿到 cookie。
+  // 只放行沙箱（null）、回环源与选项里显式加的源，别把它开成任意网页可读的本地接口。
+  const extraOrigins = new Set((Array.isArray(corsOrigins) ? corsOrigins : String(corsOrigins).split(","))
+    .map((x) => String(x).trim().replace(/\/+$/, "")).filter(Boolean));
+  const LOOPBACK_ORIGIN = /^https?:\/\/(?:127(?:\.\d+){3}|localhost|\[::1\])(?::\d{1,5})?$/i;
+  function corsHeaders(req) {
+    const o = str(req.headers.origin);
+    if (!o) return {};
+    const allowed = o === "null" || LOOPBACK_ORIGIN.test(o) || extraOrigins.has(o.replace(/\/+$/, ""));
+    if (!allowed) return { vary: "Origin" };
+    const h = {
+      "access-control-allow-origin": o,
+      "access-control-allow-credentials": "true",
+      "access-control-allow-methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
+      "access-control-max-age": "600",
+      vary: "Origin",
+    };
+    const rh = str(req.headers["access-control-request-headers"]);
+    if (rh) h["access-control-allow-headers"] = rh;
+    return h;
+  }
 
   async function upstreamSession() {
     const key = str(typeof getKey === "function" ? await getKey() : getKey);
@@ -154,6 +180,7 @@ export function createConsoleProxy({
           : v;
       }
       passed["cache-control"] = "no-store";
+      Object.assign(passed, corsHeaders(req));
       // 上游 CSP 的 frame-ancestors 已在上面剥掉；这里不能再设 X-Frame-Options: SAMEORIGIN，
       // 否则桌面窗口里侧栏 iframe 从 8802 域加载 18911（跨域）会被浏览器拒绝。
       // 桥页只监听回环、只放行控制台路径，对外可达性由 Magpie web 鉴权决定。
@@ -177,33 +204,39 @@ export function createConsoleProxy({
     const secure = req.headers["x-forwarded-proto"] === "https" || String(req.headers["forwarded"] || "").includes("proto=https");
     const target = new URL(req.url, `http://${req.headers.host || "127.0.0.1"}`);
 
+    // 跨源预检由桥页自己答，别投给上游（上游不认识 OPTIONS，会 405）
+    if (req.method === "OPTIONS") {
+      req.resume();
+      return send(res, 204, corsHeaders(req), "");
+    }
+
     if (target.pathname === "/healthz") {
-      return send(res, 200, { "content-type": "application/json" }, JSON.stringify({ ok: true, upstream: up.origin, sessions: sessions.size }));
+      return send(res, 200, { "content-type": "application/json", ...corsHeaders(req) }, JSON.stringify({ ok: true, upstream: up.origin, sessions: sessions.size }));
     }
     if (target.pathname === "/enter" && req.method === "POST") {
       try {
         const id = await mintSession();
         req.resume();
-        return send(res, 303, { location: "/", "set-cookie": rewriteCookieForOurSide(`${COOKIE}=${id}`, { secure }) }, "");
+        return send(res, 303, { location: "/", "set-cookie": rewriteCookieForOurSide(`${COOKIE}=${id}`, { secure }), ...corsHeaders(req) }, "");
       } catch (e) {
-        return fail(res, 502, String(e?.message ?? e));
+        return send(res, 502, { "content-type": "text/plain; charset=utf-8", ...corsHeaders(req) }, String(e?.message ?? e));
       }
     }
     if (target.pathname.startsWith("/open/") && req.method === "GET") {
       const token = target.pathname.slice(6);
       const until = tickets.get(token);
       tickets.delete(token);
-      if (!until || until <= Date.now()) return fail(res, 401, "管理链接已失效，请回 Magpie 重新打开");
+      if (!until || until <= Date.now()) return send(res, 401, { "content-type": "text/plain; charset=utf-8", ...corsHeaders(req) }, "管理链接已失效，请回 Magpie 重新打开");
       try {
         const id = await mintSession();
-        return send(res, 303, { location: "/", "set-cookie": rewriteCookieForOurSide(`${COOKIE}=${id}`, { secure }) }, "");
+        return send(res, 303, { location: "/", "set-cookie": rewriteCookieForOurSide(`${COOKIE}=${id}`, { secure }), ...corsHeaders(req) }, "");
       } catch (e) {
-        return fail(res, 502, String(e?.message ?? e));
+        return send(res, 502, { "content-type": "text/plain; charset=utf-8", ...corsHeaders(req) }, String(e?.message ?? e));
       }
     }
     if (target.pathname === "/remote/close" && req.method === "POST") {
       sessions.delete(cookieOf(req));
-      return send(res, 200, { "content-type": "text/plain; charset=utf-8", "set-cookie": `${COOKIE}=; Path=/; Max-Age=0` }, "已退出桥页会话");
+      return send(res, 200, { "content-type": "text/plain; charset=utf-8", "set-cookie": `${COOKIE}=; Path=/; Max-Age=0`, ...corsHeaders(req) }, "已退出桥页会话");
     }
 
     const id = cookieOf(req);

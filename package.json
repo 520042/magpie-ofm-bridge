@@ -1,6 +1,6 @@
 {
   "name": "magpie-ofm-bridge",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "type": "module",
   "main": "./index.mjs",
   "description": "把上游 Our Free Model（OFM）独立服务桥接为 Magpie 供应商：托管源码、模型接入、积分总览、侧栏控制台页",
@@ -30,7 +30,8 @@
       "gitPath": "",
       "dataDir": "",
       "creditRefreshSec": 300,
-      "consoleUrl": ""
+      "consoleUrl": "",
+      "corsOrigins": ""
     },
     "page": {
       "title": "Our Free Model",

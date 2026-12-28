@@ -9,12 +9,17 @@
 // 不能拿 location.hostname 判「是不是本机」：桌面 Magpie 用 WebView2 加载插件页时它是空
 // 字符串，据此判远程会永远停在引导页（0.2.0 的 bug，本机与云端同时中招）。
 //
-// 也不能原地 replace 进控制台：Magpie 的插件页 iframe 是
+// 关于沙箱：Magpie 的插件页 iframe 是
 //   sandbox="allow-scripts allow-forms allow-modals allow-popups
 //            allow-popups-to-escape-sandbox allow-downloads"
-// 没有 allow-same-origin —— 文档是 opaque origin，控制台 SPA 的每个 fetch 都变成跨源请求，
-// 页面直接卡死（0.2.1 的回归：侧栏显示「此页面已停止工作」）。沙箱留的干净正门是弹窗：
-// allow-popups + allow-popups-to-escape-sandbox 开出来的新窗口不带沙箱，SPA 正常跑。
+// 没有 allow-same-origin —— 文档是 opaque origin（实测 self.origin === "null"），
+// 控制台 SPA 的每个 fetch 都算跨源，0.2.1 时全部 "Failed to fetch" → 侧栏白屏。
+// 两处配合解决（0.2.3）：
+//   ① 桥页 console.mjs 对沙箱源（null / 回环 / corsOrigins）发 CORS 头并自答 OPTIONS 预检；
+//   ② 这一页不导航、不弹窗，而是铺一个全屏 iframe 直接指向桥页 —— 实测「sandbox iframe
+//     直接加载 18911」能完整渲染后台，而「从引导页 location.replace 过去」在 headless 下
+//     停在 SPA 启动态，所以用内嵌 iframe 这条被验证过的路径。
+// 别再走 window.open：实测沙箱里无用户手势时它返回 null，target="_blank" 的点击也被宿主吞。
 (async () => {
   const fallbackPort = 18911;
   const msg = document.getElementById("msg");
@@ -54,39 +59,29 @@
     return;
   }
 
-  // 沙箱 iframe（读 storage 抛 SecurityError 即缺 allow-same-origin）→ 弹正常窗口。
-  let sandboxed = false;
-  try {
-    void window.localStorage;
-  } catch {
-    sandboxed = true;
-  }
+  // 内嵌而不是跳转：铺满侧栏的 iframe 直接指向桥页。
+  const frame = document.createElement("iframe");
+  frame.id = "ofm-frame";
+  frame.setAttribute("allow", "clipboard-write; downloads");
+  frame.setAttribute("title", "Our Free Model 控制台");
+  const tip = document.getElementById("tip");
+  if (tip) tip.replaceChildren(frame);
+  frame.src = target;
 
-  if (sandboxed) {
-    let win = null;
-    try {
-      win = window.open(target, "_blank");
-    } catch {}
-    if (win) {
-      if (msg) msg.textContent = "已在新窗口打开 OFM 控制台，这一页可以关掉。";
-    } else if (msg) {
-      // 没有用户手势时浏览器照样拦弹窗（实测 sandbox 下 window.open 返回 null）。
-      // 退回到一次点击：#manual 是 target="_blank" 的真链接，点了必开。
-      msg.textContent = "浏览器拦住了自动弹窗，点下面的按钮开新窗口进后台。";
+  // 兜底：iframe 没加载出来（端口没起、服务被重启）时给出可点的重试入口。
+  let loaded = false;
+  frame.addEventListener("load", () => { loaded = true; });
+  setTimeout(() => {
+    if (!loaded && msg === null) return;
+    if (!loaded) {
+      const hint = document.createElement("p");
+      hint.className = "sub";
+      hint.textContent = `控制台还没就绪（目标 ${target}）。若上游服务刚重启，稍等几秒点下面的按钮重试。`;
+      if (tip) tip.insertBefore(hint, frame);
       if (manual) {
-        manual.textContent = "进入 OFM 控制台 →";
+        manual.textContent = "重试打开 OFM 控制台 →";
         manual.classList.add("cta");
       }
     }
-    return;
-  }
-
-  if (msg) msg.textContent = "正在打开 OFM 控制台…";
-  // 兜底：正常情况 replace 会立刻卸载本页；万一被策略拦住，1.2s 后给出实际目标地址。
-  setTimeout(() => {
-    if (msg && !document.hidden) {
-      msg.textContent = `没能自动跳转（目标 ${target}）。点下面的「手动打开」，或在浏览器直接访问该地址。`;
-    }
-  }, 1200);
-  location.replace(target);
+  }, 3000);
 })();
