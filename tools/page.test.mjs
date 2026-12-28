@@ -40,24 +40,23 @@ test("boot.js：service 非空用它，为空一律当本机 127.0.0.1:consolePo
   assert.match(code, /location\.protocol === "https:" && !service/);
 });
 
-test("boot.js：侧栏里内嵌全屏 iframe 指向桥页，不导航也不弹窗", () => {
+test("boot.js：同 frame 导航进桥页（不嵌 iframe、不弹窗）", () => {
   const code = boot.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1");
-  assert.match(code, /document\.createElement\("iframe"\)/, "必须内嵌 iframe");
-  assert.match(code, /frame\.src = target/);
-  assert.match(code, /id = "ofm-frame"/);
+  assert.match(code, /location\.replace\(target\)/, "必须同 frame 导航");
+  assert.match(code, /manual\.target = "_blank"/);
+  assert.match(code, /classList\.add\("cta"\)/, "导航被拦时要有可点的兜底按钮");
+  assert.match(code, /没能自动进入控制台/);
   assert.doesNotMatch(code, /window\.open\(/, "0.2.2 的弹窗路线实测无效");
-  assert.doesNotMatch(code, /location\.replace\(/, "导航版实测停在 SPA 启动态，改用内嵌");
-  assert.match(code, /addEventListener\("load"/, "要有未加载出来的兜底提示");
+  assert.doesNotMatch(code, /createElement\("iframe"\)/, "Magpie 插件页 CSP frame-src 'none' 会拦内嵌 iframe");
 });
 
-test("index.html 说明控制台内嵌在本页", () => {
-  assert.match(html, /内嵌在本页/);
+test("index.html 说明了控制台在本页打开", () => {
+  assert.match(html, /在本页直接打开/);
 });
 
-test("page.css 有全屏 iframe 样式", () => {
-  assert.match(css, /#ofm-frame\s*\{/);
-  assert.ok(css.includes("position: fixed"), "iframe 必须铺满侧栏");
+test("page.css 保留 CTA 按钮样式", () => {
   assert.match(css, /a\.cta\s*\{/);
+  assert.doesNotMatch(css, /#ofm-frame/, "内嵌 iframe 方案已被否决，样式同步移除");
 });
 
 test("页面没有内联脚本/内联事件（沙箱会拦）", () => {
