@@ -44,6 +44,24 @@ test("boot.js：service 非空用它，为空一律当本机跳 127.0.0.1:consol
   assert.match(code, /没能自动跳转/);
 });
 
+test("boot.js：沙箱 iframe 里必须弹窗，不得原地 replace 进控制台", () => {
+  const code = boot.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+  // Magpie 的插件页 iframe 没有 allow-same-origin，SPA 在 opaque origin 下会卡死（0.2.1 回归）
+  assert.match(code, /void window\.localStorage/, "必须有沙箱自检");
+  assert.match(code, /window\.open\(target, "_blank"\)/, "沙箱里要弹正常窗口");
+  assert.match(code, /manual\.target = "_blank"/, "手动链接也得开新窗口");
+  // 顺序：sandboxed 分支必须 return 在原地跳转之前
+  assert.ok(
+    code.indexOf("if (sandboxed)") < code.lastIndexOf("location.replace(target)"),
+    "沙箱分支必须早于原地跳转，否则侧栏又会白屏",
+  );
+  assert.match(code, /弹窗被拦住/);
+});
+
+test("index.html 说明了控制台会开新窗口", () => {
+  assert.match(html, /新窗口/);
+});
+
 test("页面没有内联脚本/内联事件（沙箱会拦）", () => {
   assert.doesNotMatch(html, /<script(?![^>]*\ssrc=)[^>]*>/i);
   assert.doesNotMatch(html, /\son(click|load|error|submit|change)=/i);
